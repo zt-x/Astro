@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Astro Calc (Pure Frontend)</title>
+    <!-- Load local bundled Astronomy Engine -->
+    <script src="bundle.js"></script>
+    <!-- Load China Cities DB as a global variable -->
+    <script src="china_cities_db.js"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+        .form-group { margin-bottom: 1rem; }
+        label { display: block; margin-bottom: 0.5rem; font-weight: bold; }
+        input, select { width: 100%; padding: 0.5rem; box-sizing: border-box; font-size: 1rem; }
+        button { padding: 0.75rem 1.5rem; cursor: pointer; background-color: #007bff; color: white; border: none; border-radius: 4px; font-size: 1rem; }
+        button:hover { background-color: #0056b3; }
+        .result { margin-top: 2rem; border: 1px solid #ddd; padding: 1.5rem; border-radius: 4px; background-color: #f9f9f9; display: none; }
+        .result-item { margin-bottom: 0.5rem; font-size: 1.1rem; }
+        .error { color: red; margin-top: 1rem; display: none; }
+    </style>
+</head>
+<body>
+    <h1>Astrology Calculator</h1>
+    <p>Calculates Sun, Moon, and Ascendant signs locally in your browser.</p>
+    
+    <div class="form-group">
+        <label>Location (China Offline Database)</label>
+        <div style="display: flex; gap: 5px; margin-bottom: 10px;">
+            <select id="cn-province" onchange="onProvinceChange()">
+                <option value="">Select Province</option>
+            </select>
+            <select id="cn-city" onchange="onCityChange()">
+                <option value="">Select City</option>
+            </select>
+            <select id="cn-district" onchange="onDistrictChange()">
+                <option value="">Select District</option>
+            </select>
+        </div>
+        
+        <label>Location Search (Global)</label>
+        <div style="display: none; gap: 10px;">
+            <input type="text" id="location-search" placeholder="e.g. Shanghai, China" onkeydown="if(event.key==='Enter') searchLocation()">
+            <button type="button" onclick="searchLocation()" style="width: auto;">Search</button>
+        </div>
+        <small style="color: #666; display: none;">Requires internet for global search. Or enter coordinates below manually.</small>
+    </div>
+
+    <div class="form-group" style="display: flex; gap: 10px;">
+        <div style="flex: 1;">
+            <label>Latitude</label>
+            <input type="number" id="lat" step="any" placeholder="e.g. 31.2304">
+        </div>
+        <div style="flex: 1;">
+            <label>Longitude</label>
+            <input type="number" id="lon" step="any" placeholder="e.g. 121.4737">
+        </div>
+    </div>
+
+    <div class="form-group">
+        <label>Date</label>
+        <input type="date" id="date" required>
+    </div>
+
+    <div class="form-group">
+        <label>Time Precision</label>
+        <select id="time-mode" onchange="toggleTimeInputs()">
+            <option value="exact">Exact Time</option>
+            <option value="morning">Morning (06:00 - 12:00)</option>
+            <option value="afternoon">Afternoon (12:00 - 18:00)</option>
+            <option value="evening">Evening (18:00 - 00:00)</option>
+            <option value="allday">All Day (00:00 - 24:00)</option>
+            <option value="custom">Custom Range</option>
+        </select>
+    </div>
+
+    <div class="form-group" id="exact-time-group">
+        <label>Time</label>
+        <input type="time" id="time" required>
+    </div>
+
+    <div class="form-group" id="range-time-group" style="display: none;">
+        <label>Time Range</label>
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <input type="time" id="start-time">
+            <span>to</span>
+            <input type="time" id="end-time">
+        </div>
+    </div>
+
+    <div class="form-group">
+        <label>UTC Offset (Hours)</label>
+        <input type="number" id="offset" step="0.5" value="0" placeholder="e.g. 8 for UTC+8">
+    </div>
+
+    <button onclick="calculate()">Calculate</button>
+
+    <div id="error" class="error"></div>
+
+    <div id="result" class="result">
+        <h2>Results</h2>
+        <div id="results-container"></div>
+    </div>
+
+    <div id="debug" style="margin-top: 1rem; color: #666; font-family: monospace; font-size: 0.9rem; white-space: pre-wrap;"></div>
+
+    <script>
+        const ZODIAC_SIGNS = [
+            "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", 
+            "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"
+        ];
+
+        let CN_DB = null;
+
+        // Load China Cities Database
+        function loadChinaDB() {
+            // Check global variable
+            if (typeof window.CHINA_CITIES_DB !== 'undefined' && window.CHINA_CITIES_DB) {
+                CN_DB = window.CHINA_CITIES_DB;
+                populateProvinces();
+                log('China Offline DB loaded from local script. Total Provinces: ' + CN_DB.length);
+            } else {
+                log('CHINA_CITIES_DB not found immediately. Waiting...');
+                let attempts = 0;
+                const maxAttempts = 10;
+                const interval = setInterval(() => {
+                    attempts++;
+                    if (typeof window.CHINA_CITIES_DB !== 'undefined' && window.CHINA_CITIES_DB) {
+                        clearInterval(interval);
+                        CN_DB = window.CHINA_CITIES_DB;
+                        populateProvinces();
+                        log('China Offline DB loaded after wait. Total Provinces: ' + CN_DB.length);
+                    } else if (attempts >= maxAttempts) {
+                        clearInterval(interval);
+                        log("Error: China Offline DB script failed to load or initialize.");
+                        alert("Error: Could not load the offline city database. Please ensure 'china_cities_db.js' is in the same folder.");
+                    }
+                }, 200);
+            }
+        }
+
+        function populateProvinces() {
+            const pSelect = document.getElementById('cn-province');
+            pSelect.innerHTML = '<option value="">Select Province</option>';
+            if (!CN_DB) return;
+            
+            CN_DB.forEach((p, index) => {
+                const opt = document.createElement('option');
+                opt.value = index; // Use index to reference object
+                opt.textContent = p.ProvinceNameZh;
+                pSelect.appendChild(opt);
+            });
+        }
+
+        function onProvinceChange() {
+            const pIndex = document.getElementById('cn-province').value;
+            const cSelect = document.getElementById('cn-city');
+            const dSelect = document.getElementById('cn-district');
+            
+            cSelect.innerHTML = '<option value="">Select City</option>';
+            dSelect.innerHTML = '<option value="">Select District</option>';
+            
+            if (pIndex === "") return;
+            
+            const province = CN_DB[pIndex];
+            if (province.prefectureCities) {
+                province.prefectureCities.forEach((c, index) => {
+                    const opt = document.createElement('option');
+                    opt.value = index;
+                    opt.textContent = c.prefectureNameZh;
+                    cSelect.appendChild(opt);
+                });
+            }
+        }
+
+        function onCityChange() {
+            const pIndex = document.getElementById('cn-province').value;
+            const cIndex = document.getElementById('cn-city').value;
+            const dSelect = document.getElementById('cn-district');
+            
+            dSelect.innerHTML = '<option value="">Select District</option>';
+            
+            if (pIndex === "" || cIndex === "") return;
+            
+            const city = CN_DB[pIndex].prefectureCities[cIndex];
+            if (city.cities) {
+                city.cities.forEach((d, index) => {
+                    const opt = document.createElement('option');
+                    opt.value = index;
+                    opt.textContent = d.nameZh;
+                    dSelect.appendChild(opt);
+                });
+            }
+        }
+
+        function onDistrictChange() {
+            const pIndex = document.getElementById('cn-province').value;
+            const cIndex = document.getElementById('cn-city').value;
+            const dIndex = document.getElementById('cn-district').value;
+            
+            if (pIndex === "" || cIndex === "" || dIndex === "") return;
+            
+            const district = CN_DB[pIndex].prefectureCities[cIndex].cities[dIndex];
+            
+            // Note: DB uses "longtitude" (typo) or "longitude"? 
+            // Based on file read: "longtitude"
+            const lat = parseFloat(district.latitude);
+            const lon = parseFloat(district.longtitude); // Typo in source file
+            
+            document.getElementById('lat').value = lat.toFixed(4);
+            document.getElementById('lon').value = lon.toFixed(4);
+            log(`Selected: ${district.nameZh} (${lat}, ${lon})`);
+        }
+
+        // Set default date/time to now
+        const now = new Date();
+        document.getElementById('date').valueAsDate = now;
+        document.getElementById('time').value = now.toTimeString().substring(0, 5);
+        // Attempt to guess offset
+        document.getElementById('offset').value = -now.getTimezoneOffset() / 60;
+        
+        // Initialize DB
+        loadChinaDB();
+
+        function log(msg) {
+            console.log(msg);
+            // Optional: uncomment to see logs on screen
+            // document.getElementById('debug').innerText += msg + "\n";
+        }
+
+        function getZodiacSign(longitude) {
+            longitude = (longitude + 360) % 360;
+            const index = Math.floor(longitude / 30);
+            const degree = longitude % 30;
+            return `${ZODIAC_SIGNS[index]} (${degree.toFixed(2)}°)`;
+        }
+
+        function toggleTimeInputs() {
+            const mode = document.getElementById('time-mode').value;
+            const exactGroup = document.getElementById('exact-time-group');
+            const rangeGroup = document.getElementById('range-time-group');
+            
+            if (mode === 'exact') {
+                exactGroup.style.display = 'block';
+                rangeGroup.style.display = 'none';
+            } else {
+                exactGroup.style.display = 'none';
+                rangeGroup.style.display = 'block';
+                
+                // Pre-fill based on preset
+                if (mode === 'morning') {
+                    document.getElementById('start-time').value = '06:00';
+                    document.getElementById('end-time').value = '12:00';
+                } else if (mode === 'afternoon') {
+                    document.getElementById('start-time').value = '12:00';
+                    document.getElementById('end-time').value = '18:00';
+                } else if (mode === 'evening') {
+                    document.getElementById('start-time').value = '18:00';
+                    document.getElementById('end-time').value = '23:59';
+                } else if (mode === 'allday') {
+                    document.getElementById('start-time').value = '00:00';
+                    document.getElementById('end-time').value = '23:59';
+                }
+            }
+        }
+
+        // Simple offline city database (Major cities)
+        // Format: [Lat, Lon, "City Name"]
+        const CITY_DB = [
+            [39.9042, 116.4074, "Beijing"],
+            [31.2304, 121.4737, "Shanghai"],
+            [23.1291, 113.2644, "Guangzhou"],
+            [22.5431, 114.0579, "Shenzhen"],
+            [30.5728, 104.0668, "Chengdu"],
+            [30.2741, 120.1551, "Hangzhou"],
+            [32.0603, 118.7969, "Nanjing"],
+            [34.3416, 108.9398, "Xi'an"],
+            [30.5928, 114.3055, "Wuhan"],
+            [39.0842, 117.2009, "Tianjin"],
+            [29.5630, 106.5516, "Chongqing"],
+            [40.7128, -74.0060, "New York"],
+            [51.5074, -0.1278, "London"],
+            [35.6762, 139.6503, "Tokyo"],
+            [48.8566, 2.3522, "Paris"],
+            [-33.8688, 151.2093, "Sydney"],
+            [34.0522, -118.2437, "Los Angeles"],
+            [1.3521, 103.8198, "Singapore"],
+            [22.3193, 114.1694, "Hong Kong"],
+            [25.0330, 121.5654, "Taipei"]
+        ];
+
+        function toggleCoordinates() {
+            const div = document.getElementById('manual-coords');
+            const icon = document.getElementById('coord-toggle-icon');
+            if (div.style.display === 'none') {
+                div.style.display = 'flex';
+                icon.innerText = '▼';
+            } else {
+                div.style.display = 'none';
+                icon.innerText = '▶';
+            }
+        }
+
+        async function searchLocation() {
+            const query = document.getElementById('location-search').value.toLowerCase().trim();
+            if (!query) return alert('Please enter a location');
+            
+            // 1. Try offline search first
+            const match = CITY_DB.find(c => c[2].toLowerCase().includes(query));
+            if (match) {
+                document.getElementById('lat').value = match[0];
+                document.getElementById('lon').value = match[1];
+                log(`Found (Offline): ${match[2]} (${match[0]}, ${match[1]})`);
+                return;
+            }
+
+            // 2. Fallback to online search if not found
+            // Since user requested offline-first, we can just alert or try online if they really want
+            // For now, let's keep the online fallback but handle errors gracefully
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}`);
+                const data = await res.json();
+                if (data && data.length > 0) {
+                    const place = data[0];
+                    document.getElementById('lat').value = parseFloat(place.lat).toFixed(4);
+                    document.getElementById('lon').value = parseFloat(place.lon).toFixed(4);
+                    log(`Found (Online): ${place.display_name}`);
+                } else {
+                    alert('Location not found in offline database or online.');
+                }
+            } catch (e) {
+                alert('Location not found in offline database. Online search failed (Check internet).');
+            }
+        }
+
+        function calculateSignAtTime(dateObj, lat, lon) {
+            const astroTime = Astronomy.MakeTime(dateObj);
+            
+            // Sun
+            const sunPos = Astronomy.SunPosition(astroTime);
+            const sunSign = getZodiacSign(sunPos.elon || sunPos.lon);
+            
+            // Moon
+            const moonPos = Astronomy.EclipticGeoMoon(astroTime);
+            const moonSign = getZodiacSign(moonPos.elon || moonPos.lon);
+            
+            // Ascendant
+            const trueObliquity = Astronomy.e_tilt(astroTime).tobl;
+            const gmst = Astronomy.SiderealTime(astroTime);
+            const lst = (gmst + lon / 15.0 + 24) % 24;
+            const eps = trueObliquity * Math.PI / 180.0;
+            const phi = lat * Math.PI / 180.0;
+            const ramc = lst * 15.0 * Math.PI / 180.0;
+            
+            const y_val = -Math.cos(ramc);
+            const x_val = Math.sin(ramc) * Math.cos(eps) + Math.tan(phi) * Math.sin(eps);
+            let ascRad = Math.atan2(y_val, x_val);
+            let ascDeg = (ascRad * 180.0 / Math.PI + 360) % 360;
+            const ascSign = getZodiacSign(ascDeg);
+
+            return { 
+                time: dateObj, 
+                sun: sunSign, 
+                moon: moonSign, 
+                asc: ascSign 
+            };
+        }
+
+        function calculate() {
+            const errorDiv = document.getElementById('error');
+            const resultDiv = document.getElementById('result');
+            const resultsContainer = document.getElementById('results-container');
+            const debugDiv = document.getElementById('debug');
+            
+            errorDiv.style.display = 'none';
+            resultDiv.style.display = 'none';
+            debugDiv.innerText = ""; 
+            resultsContainer.innerHTML = "";
+
+            try {
+                if (typeof Astronomy === 'undefined') throw new Error("Astronomy library not loaded.");
+
+                const dateStr = document.getElementById('date').value;
+                const offset = parseFloat(document.getElementById('offset').value);
+                const lat = parseFloat(document.getElementById('lat').value);
+                const lon = parseFloat(document.getElementById('lon').value);
+                const timeMode = document.getElementById('time-mode').value;
+
+                if (!dateStr || isNaN(offset) || isNaN(lat) || isNaN(lon)) {
+                    throw new Error("Please fill in all Date and Location fields.");
+                }
+
+                let startH, startM, endH, endM;
+
+                if (timeMode === 'exact') {
+                    const timeStr = document.getElementById('time').value;
+                    if (!timeStr) throw new Error("Please enter time.");
+                    [startH, startM] = timeStr.split(':').map(Number);
+                    endH = startH; endM = startM;
+                } else {
+                    const sStr = document.getElementById('start-time').value;
+                    const eStr = document.getElementById('end-time').value;
+                    if (!sStr || !eStr) throw new Error("Please enter time range.");
+                    [startH, startM] = sStr.split(':').map(Number);
+                    [endH, endM] = eStr.split(':').map(Number);
+                }
+
+                // Parse base date
+                const [y, m, d] = dateStr.split('-').map(Number);
+                
+                // Helper to create Date object (handling offset)
+                // We create UTC timestamp then adjust by offset
+                const createDate = (h, min) => {
+                     // Treat input as local time defined by offset
+                     // UTC = Local - Offset
+                     const localMs = Date.UTC(y, m - 1, d, h, min);
+                     const offsetMs = offset * 60 * 60 * 1000;
+                     return new Date(localMs - offsetMs);
+                };
+
+                const startDate = createDate(startH, startM);
+                const endDate = createDate(endH, endM);
+
+                if (startDate > endDate) {
+                    // Assume cross-midnight if start > end? Or just error?
+                    // For simplicity, error if custom range is inverted
+                     throw new Error("Start time cannot be after end time.");
+                }
+
+                // If exact time
+                if (timeMode === 'exact') {
+                    const res = calculateSignAtTime(startDate, lat, lon);
+                    resultsContainer.innerHTML = `
+                        <div class="result-item"><strong>Sun:</strong> ${res.sun}</div>
+                        <div class="result-item"><strong>Moon:</strong> ${res.moon}</div>
+                        <div class="result-item"><strong>Ascendant:</strong> ${res.asc}</div>
+                    `;
+                } else {
+                    // Range calculation
+                    // Check every 15 minutes (sufficient for Ascendant which changes every ~2h)
+                    // If close to change, we could refine, but 15min is okay for "possibilities"
+                    
+                    const stepMs = 15 * 60 * 1000; 
+                    let current = startDate.getTime();
+                    const end = endDate.getTime();
+                    
+                    let possibilities = [];
+                    let lastRes = null;
+
+                    // Always check start
+                    // Then steps
+                    // Then check end
+                    
+                    const checkPoints = [];
+                    for (let t = current; t < end; t += stepMs) {
+                        checkPoints.push(t);
+                    }
+                    checkPoints.push(end); // Ensure end is checked
+
+                    let segments = [];
+                    
+                    for (let t of checkPoints) {
+                        const dateObj = new Date(t);
+                        const res = calculateSignAtTime(dateObj, lat, lon);
+                        const localTimeStr = new Date(t + offset * 3600000).toISOString().substr(11, 5); // Rough local string
+
+                        if (!lastRes) {
+                            segments.push({ start: localTimeStr, end: localTimeStr, res });
+                            lastRes = res;
+                        } else {
+                            // Check if changed
+                            if (res.sun !== lastRes.sun || res.moon !== lastRes.moon || res.asc !== lastRes.asc) {
+                                // Close previous segment
+                                segments[segments.length - 1].end = localTimeStr; // Approx end
+                                // Start new segment
+                                segments.push({ start: localTimeStr, end: localTimeStr, res });
+                                lastRes = res;
+                            } else {
+                                // Extend current segment
+                                segments[segments.length - 1].end = localTimeStr;
+                            }
+                        }
+                    }
+
+                    // Render segments
+                    let html = `<h3>Possible Outcomes (${segments.length})</h3>`;
+                    segments.forEach(seg => {
+                        html += `
+                        <div style="border: 1px solid #ccc; padding: 10px; margin-bottom: 10px; border-radius: 4px;">
+                            <div style="font-weight: bold; color: #007bff;">Time: ${seg.start} - ${seg.end}</div>
+                            <div>Sun: ${seg.res.sun}</div>
+                            <div>Moon: ${seg.res.moon}</div>
+                            <div>Ascendant: ${seg.res.asc}</div>
+                        </div>`;
+                    });
+                    resultsContainer.innerHTML = html;
+                }
+
+                resultDiv.style.display = 'block';
+
+            } catch (e) {
+                errorDiv.innerText = "Error: " + e.message;
+                errorDiv.style.display = 'block';
+                console.error(e);
+            }
+        }
+    </script>
+</body>
+</html>
